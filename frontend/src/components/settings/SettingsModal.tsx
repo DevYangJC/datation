@@ -732,12 +732,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, a
                         <div className="flex items-center justify-between w-full pt-1.5">
                           <span className="text-[11px] font-semibold text-slate-500">GitHub</span>
                           <a
-                            href="https://github.com/aning35/datation"
+                            href="https://github.com/DevYangJC/datation"
                             target="_blank"
                             rel="noopener noreferrer"
                             className="text-[11px] font-mono font-bold text-blue-600 hover:text-blue-800 hover:underline transition-colors flex items-center gap-1"
                           >
-                            aning35/datation
+                            DevYangJC/datation
                           </a>
                         </div>
                       </div>

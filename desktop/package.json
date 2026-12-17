@@ -8,7 +8,7 @@
   "desktopName": "Datation",
   "repository": {
     "type": "git",
-    "url": "https://github.com/aning35/datation.git"
+    "url": "https://github.com/DevYangJC/datation.git"
   },
   "scripts": {
     "start": "electron .",

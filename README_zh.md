@@ -6,11 +6,11 @@
 
 ---
 
-[![GitHub Release](https://img.shields.io/github/v/release/aning35/datation?color=3b82f6&logo=github&style=flat-square)](https://github.com/aning35/datation/releases)
+[![GitHub Release](https://img.shields.io/github/v/release/DevYangJC/datation?color=3b82f6&logo=github&style=flat-square)](https://github.com/DevYangJC/datation/releases)
 [![Python Version](https://img.shields.io/badge/python-3.12%2B-blue?style=flat-square&logo=python)](https://www.python.org/downloads/)
 [![Node.js Version](https://img.shields.io/badge/node-20%2B-green?style=flat-square&logo=node.js)](https://nodejs.org/)
 [![License](https://img.shields.io/badge/license-MIT-orange?style=flat-square)](LICENSE)
-[![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg?style=flat-square)](https://github.com/aning35/datation/pulls)
+[![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg?style=flat-square)](https://github.com/DevYangJC/datation/pulls)
 
 **Datation** 是一个基于 **Multi-Agent Orchestration (多智能体编排)** 架构的深度数据分析系统。它利用 **LangGraph** 作为核心调度引擎，集成了 **MCP (Model Context Protocol)**、**Agent Skills (智能体技能库)**、以及 **Docling** 高级文档解析能力，能够处理从需求模糊调研到输出专业可视化分析报告的全流程任务。
 
@@ -164,7 +164,7 @@ datation/
 
 #### 0. 下载桌面端应用 (最推荐)
 为了获得最丝滑的开箱即用体验，我们强烈建议您直接下载预编译好的 **Datation 桌面端应用** (提供 Windows `.exe`, macOS `.dmg`, Linux `.AppImage` 格式)。
-👉 **[点击这里前往 Release 页面下载最新版本](https://github.com/aning35/datation/releases/latest)**
+👉 **[点击这里前往 Release 页面下载最新版本](https://github.com/DevYangJC/datation/releases/latest)**
 
 桌面端应用自带环境检测与自动配置向导，帮您省去所有繁琐的终端命令步骤！
 

@@ -6,11 +6,11 @@
 
 ---
 
-[![GitHub Release](https://img.shields.io/github/v/release/aning35/datation?color=3b82f6&logo=github&style=flat-square)](https://github.com/aning35/datation/releases)
+[![GitHub Release](https://img.shields.io/github/v/release/DevYangJC/datation?color=3b82f6&logo=github&style=flat-square)](https://github.com/DevYangJC/datation/releases)
 [![Python Version](https://img.shields.io/badge/python-3.12%2B-blue?style=flat-square&logo=python)](https://www.python.org/downloads/)
 [![Node.js Version](https://img.shields.io/badge/node-20%2B-green?style=flat-square&logo=node.js)](https://nodejs.org/)
 [![License](https://img.shields.io/badge/license-MIT-orange?style=flat-square)](LICENSE)
-[![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg?style=flat-square)](https://github.com/aning35/datation/pulls)
+[![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg?style=flat-square)](https://github.com/DevYangJC/datation/pulls)
 
 **Datation** is a state-of-the-art autonomous data analysis system powered by **Multi-Agent Orchestration**. Utilizing **LangGraph** as the core scheduling orchestrator, it seamlessly integrates **MCP (Model Context Protocol)**, custom **Agent Skills**, and **Docling** high-fidelity document parsing. It manages the entire lifecycle of data tasks—from vague, open-ended requirements to sophisticated, interactive HTML analytical reports.
 
@@ -160,7 +160,7 @@ datation/
 
 #### 0. Download Desktop App (Easiest)
 For the best out-of-the-box experience, we recommend downloading the pre-compiled **Datation Desktop App** (Windows `.exe`, macOS `.dmg`, Linux `.AppImage`).
-👉 **[Download the latest release here](https://github.com/aning35/datation/releases/latest)**
+👉 **[Download the latest release here](https://github.com/DevYangJC/datation/releases/latest)**
 
 The desktop app will automatically bootstrap the Python sandbox environment and install all necessary dependencies for you.
 
