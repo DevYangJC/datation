@@ -174,6 +174,37 @@ export const zh = {
       loading: '加载中...',
       formatError: 'MCP JSON 格式错误，应用配置已保存但 MCP 未更新: '
     },
+    schema: {
+      title: '数据源表结构',
+      noServers: '尚未配置 MCP 数据源。在下方添加配置并重启后台后，可在这里浏览表结构。',
+      noTables: '该数据源中没有表',
+      connected: '已连接',
+      disconnected: '未连接',
+      refresh: '刷新表结构',
+      loading: '正在读取表结构...',
+      loadFailed: '读取表结构失败：',
+      serverNotConnected: '该 MCP 服务未连接，无法读取表结构。修正配置并重启后台后再试。',
+      reason: {
+        missing_tools: '该数据源没有提供表结构查询工具（需要 list-tables / describe-table 一类的工具）。',
+        list_failed: '获取表列表失败。',
+        unparsable_list: '无法识别该数据源返回的表列表格式。'
+      },
+      rawOutput: '原始返回：',
+      columns: '字段',
+      type: '类型',
+      nullable: '可空',
+      primaryKey: '主键',
+      defaultValue: '默认值',
+      yes: '是',
+      no: '否',
+      rows: '行',
+      rowsUnknown: '行数未知',
+      selectTable: '在左侧选择一张表查看字段',
+      tableError: {
+        describe_failed: '读取字段失败',
+        unparsable_columns: '无法识别该表返回的字段格式'
+      }
+    },
     skills: {
       title: 'Skills 技能管理',
       skillsDir: '技能脚本目录',

@@ -174,6 +174,37 @@ export const en = {
       loading: 'Loading...',
       formatError: 'MCP JSON format error, app config saved but MCP not updated: '
     },
+    schema: {
+      title: 'Data Source Schema',
+      noServers: 'No MCP data source configured yet. Add one below and restart the backend to browse its tables.',
+      noTables: 'This data source has no tables',
+      connected: 'Connected',
+      disconnected: 'Not connected',
+      refresh: 'Refresh schema',
+      loading: 'Loading schema...',
+      loadFailed: 'Failed to load schema: ',
+      serverNotConnected: 'This MCP server is not connected, so its schema cannot be read. Fix the configuration and restart the backend.',
+      reason: {
+        missing_tools: 'This data source does not provide schema tools (it needs something like list-tables / describe-table).',
+        list_failed: 'Failed to list the tables of this data source.',
+        unparsable_list: 'The table list returned by this data source is in a format Datation cannot read.'
+      },
+      rawOutput: 'Raw output: ',
+      columns: 'Column',
+      type: 'Type',
+      nullable: 'Nullable',
+      primaryKey: 'Primary key',
+      defaultValue: 'Default',
+      yes: 'Yes',
+      no: 'No',
+      rows: 'rows',
+      rowsUnknown: 'row count unknown',
+      selectTable: 'Select a table on the left to see its columns',
+      tableError: {
+        describe_failed: 'Failed to read the columns of this table',
+        unparsable_columns: 'The column list returned for this table is in a format Datation cannot read'
+      }
+    },
     skills: {
       title: 'Skills Management',
       skillsDir: 'Skills Scripts Directory',

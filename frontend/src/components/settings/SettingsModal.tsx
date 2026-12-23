@@ -8,6 +8,7 @@ import { Editor, loader } from '@monaco-editor/react';
 import { DEFAULT_CONFIG, type AppConfig } from '../../types/config';
 import { useTranslation } from '../../i18n/useTranslation';
 import { FileBrowserModal } from './FileBrowserModal';
+import { SchemaBrowser } from './SchemaBrowser';
 import { SkillMarketplace } from './SkillMarketplace';
 
 // Configure Monaco Editor to use staticfile CDN for better accessibility in China
@@ -576,6 +577,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, a
                 {/* MCP */}
                 {activeSection === 'mcp' && (
                   <SectionWrapper title={t('settings.mcp.title')} icon={<Code className="w-4 h-4 text-violet-500" />}>
+                    {/* Tables and columns of the configured MCP data sources */}
+                    <SchemaBrowser />
                     <div className="mb-3 flex items-center justify-between">
                       <p className="text-xs text-slate-500">
                         {t('settings.mcp.filePath')}<span className="font-mono text-slate-700">{config.mcp_config_path}</span>

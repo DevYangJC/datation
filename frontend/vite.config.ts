@@ -1,3 +1,4 @@
+/// <reference types="vitest/config" />
 import path from 'path'
 import { defineConfig, loadEnv } from 'vite'
 import react from '@vitejs/plugin-react'
@@ -50,6 +51,10 @@ export default defineConfig(({ mode }) => {
     server: {
       port: webPort,
       strictPort: false,
+    },
+    // Component tests (npm test) run against a simulated DOM
+    test: {
+      environment: 'jsdom',
     },
   }
 })

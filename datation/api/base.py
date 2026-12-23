@@ -8,6 +8,7 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException, Body, Query
 from langgraph.graph import END
 
+from datation import mcp_schema
 import core.state as state
 from core.config import SKILLS_DIR, MCP_CONFIG
 
@@ -138,6 +139,19 @@ def get_mcp_servers():
         return {"servers": servers}
     except Exception as e:
         return {"servers": []}
+
+@router.get("/mcp/servers/{server_name}/schema")
+async def get_mcp_server_schema(server_name: str, row_counts: bool = True):
+    """List the tables and columns a connected MCP data source exposes (read-only)"""
+    session, failure = mcp_schema.resolve_server_session(
+        server_name, state.mcp_manager.sessions, state.mcp_manager.server_status
+    )
+    if failure:
+        status_code, detail = failure
+        raise HTTPException(status_code=status_code, detail=detail)
+
+    result = await mcp_schema.probe_server_schema(session, include_row_counts=row_counts)
+    return {"server": server_name, **result}
 
 @router.get("/config/skills")
 def get_skills():
