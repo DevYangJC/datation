@@ -8,7 +8,7 @@ const translations: Record<Language, TranslationKeys> = { en, zh };
 
 const LANGUAGE_STORAGE_KEY = 'datation_language';
 
-let currentLanguage: Language = 'en';
+let currentLanguage: Language = 'zh';
 
 export const setLanguage = (lang: Language) => {
   currentLanguage = lang;
@@ -45,5 +45,5 @@ export const initLanguage = () => {
   } catch (e) {
     // ignore
   }
-  currentLanguage = 'en';
+  currentLanguage = 'zh';
 };

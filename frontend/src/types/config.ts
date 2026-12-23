@@ -57,6 +57,6 @@ export const DEFAULT_CONFIG: AppConfig = {
   saver_type: 'sqlite',
   db_uri: 'postgresql://postgres:postgres@localhost:5432/datation',
   sqlite_path: '~/.datation/datation.db',
-  language: 'en',
+  language: 'zh',
   debug_llm_traffic: true,
 };
