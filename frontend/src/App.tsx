@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, useCallback } from 'react';
+import React, { useState, useRef, useEffect, useCallback, useReducer } from 'react';
 import { GitBranch, Sparkles, Loader2, Terminal, FileText, ClipboardList, Zap, Play } from 'lucide-react';
 import type { AgentChunk, LogEntry } from './types';
 
@@ -7,6 +7,8 @@ import { SpotlightSearch } from './components/search/SpotlightSearch';
 import { ChatInput } from './components/chat/ChatInput';
 import { TraceTab } from './components/chat/TraceTab';
 import { WorkflowTab } from './components/workflow/WorkflowTab';
+import { initialRun, runReducer } from './components/workflow/tracking';
+import { useWorkflowTopology } from './components/workflow/useWorkflowTopology';
 import { FilesTab } from './components/files/FilesTab';
 import { PlanTab } from './components/plan/PlanTab';
 import { TokenTab } from './components/token/TokenTab';
@@ -27,10 +29,7 @@ const App: React.FC = () => {
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [errorDesc, setErrorDesc] = useState<string | null>(null);
   const [logPanelOpen, setLogPanelOpen] = useState(false);
-  const [graphSvg, setGraphSvg] = useState<string>('');
-  const [graphLoading, setGraphLoading] = useState(false);
   const [reportViewMode, setReportViewMode] = useState<'preview' | 'source'>('preview');
-  const [activeNode, setActiveNode] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'trace' | 'workflow' | 'plan' | 'files' | 'token'>('trace');
   const [currentThreadId, setCurrentThreadId] = useState<string | null>(null);
   const [currentPlan, setCurrentPlan] = useState<string[]>([]);
@@ -61,7 +60,9 @@ const App: React.FC = () => {
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const logBottomRef = useRef<HTMLDivElement>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
-  const lastOuterNodeRef = useRef<string | null>(null);
+  const { topology, loading: topologyLoading, error: topologyError, reload: reloadTopology } = useWorkflowTopology();
+  // Where the current run is in the workflow, kept up to date from the stream.
+  const [run, dispatchRun] = useReducer(runReducer, initialRun);
   // Batch-flush pending log entries to avoid per-token setState calls during LLM streaming
   const pendingLogsRef = useRef<LogEntry[]>([]);
   const flushLogsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -121,7 +122,7 @@ const App: React.FC = () => {
     setChunks([]);
     setLogs([]);
     setErrorDesc(null);
-    setActiveNode(null);
+    dispatchRun({ type: 'reset' });
     setCurrentThreadId(null);
     setCurrentPlan([]);
     setCompletedTasks([]);
@@ -196,67 +197,6 @@ const App: React.FC = () => {
     if (meta.historyIds.length > 0) setSelectedHistoryThreadIds(meta.historyIds);
     if (meta.uploadedFiles.length > 0) setUploadedFiles(meta.uploadedFiles);
   };
-
-  // Load and render Mermaid graph
-  const loadGraph = useCallback(async (forceReload?: boolean) => {
-    // If already loading, or already have graph and not forcing reload, skip fetch
-    if (graphLoading || (graphSvg && !forceReload)) return;
-
-    setGraphLoading(true);
-    try {
-      const res = await fetch(`${API_BASE_URL}/graph`);
-      const data = await res.json();
-      if (data.mermaid) {
-        let enhancedMermaid = data.mermaid;
-        // Beautify node labels
-        enhancedMermaid = enhancedMermaid.replace(/Supervisor\(Supervisor\)/g, 'Supervisor("Supervisor (统领路由)")');
-        enhancedMermaid = enhancedMermaid.replace(/RequirementsAnalyst\(RequirementsAnalyst\)/g, 'RequirementsAnalyst("RequirementsAnalyst (需求分析)")');
-        enhancedMermaid = enhancedMermaid.replace(/DataAnalyst\(DataAnalyst\)/g, 'DataAnalyst("DataAnalyst (数据计算)")');
-        enhancedMermaid = enhancedMermaid.replace(/ReportGenerator\(ReportGenerator\)/g, 'ReportGenerator("ReportGenerator (报告生成)")');
-        enhancedMermaid = enhancedMermaid.replace(/QAAgent\(QAAgent\)/g, 'QAAgent("QAAgent (深度问答)")');
-        enhancedMermaid = enhancedMermaid.replace(/SkillExecutor\(SkillExecutor\)/g, 'SkillExecutor("SkillExecutor (技能执行)")');
-
-        // Add custom classes to the bottom of the mermaid string
-        enhancedMermaid += `
-          classDef supervisorNode fill:#3b82f6,color:#fff,stroke-width:0px,rx:8px,ry:8px,font-weight:bold;
-          classDef reqNode fill:#10b981,color:#fff,stroke-width:0px,rx:8px,ry:8px;
-          classDef daNode fill:#8b5cf6,color:#fff,stroke-width:0px,rx:8px,ry:8px;
-          classDef repNode fill:#f59e0b,color:#fff,stroke-width:0px,rx:8px,ry:8px;
-          classDef qaNode fill:#0ea5e9,color:#fff,stroke-width:0px,rx:8px,ry:8px;
-          classDef skillNode fill:#ec4899,color:#fff,stroke-width:0px,rx:8px,ry:8px;
-
-          class Supervisor supervisorNode;
-          class RequirementsAnalyst reqNode;
-          class DataAnalyst daNode;
-          class ReportGenerator repNode;
-          class QAAgent qaNode;
-          class SkillExecutor skillNode;
-        `;
-
-        // @ts-ignore - dynamic CDN import
-        const mermaid = (await import('https://registry.npmmirror.com/mermaid/11/files/dist/mermaid.esm.min.mjs')).default;
-        mermaid.initialize({
-          startOnLoad: false, theme: 'base', themeVariables: {
-            primaryColor: '#e0e7ff', primaryTextColor: '#1e293b', primaryBorderColor: '#818cf8',
-            lineColor: '#94a3b8', secondaryColor: '#f0fdf4', tertiaryColor: '#fef3c7',
-          }
-        });
-        const { svg } = await mermaid.render('graph-diagram', enhancedMermaid);
-        setGraphSvg(svg);
-      }
-    } catch (e) {
-      console.error('Failed to load graph:', e);
-    } finally {
-      setGraphLoading(false);
-    }
-  }, [graphSvg, graphLoading]);
-
-  const toggleGraph = useCallback(() => {
-    setActiveTab('workflow');
-    if (!graphSvg) {
-      loadGraph();
-    }
-  }, [graphSvg, loadGraph]);
 
   const handleGenerateDashboard = useCallback(() => {
     setQuery('@dashboard-design 请根据当前分析结果，生成一个基于 ECharts 的多标签页交互式数据看板 HTML。请提供完整的单一HTML文件。');
@@ -403,9 +343,6 @@ const App: React.FC = () => {
     return () => window.removeEventListener('keydown', handleGlobalKeyDown);
   }, []);
 
-  // Highlight logic moved to WorkflowTab component
-
-
   const handleAnalysis = async (isRetry: boolean = false, overrideThreadId?: string, viewOnly: boolean = false) => {
     if (!isRetry && !query.trim() && !overrideThreadId) return;
 
@@ -413,6 +350,8 @@ const App: React.FC = () => {
       setIsProcessing(true);
     }
     setErrorDesc(null);
+    // Each run is shown from an empty workflow, the replay of a saved one too.
+    dispatchRun({ type: 'reset' });
 
     if (!isRetry && !overrideThreadId) {
       setCurrentQuery(query);
@@ -438,14 +377,10 @@ const App: React.FC = () => {
       setSidebarCollapsed(true);
       setLogPanelOpen(true);
       setActiveTab('trace');
-      if (!graphSvg && !graphLoading) {
-        loadGraph();
-      }
       if (!currentThreadId) {
         // Only clear records for brand new conversations (no active session)
         setChunks([]);
         setLogs([]);
-        setActiveNode(null);
         setCurrentPlan([]);
         setCompletedTasks([]);
       }
@@ -456,7 +391,6 @@ const App: React.FC = () => {
     if (overrideThreadId) {
       setChunks([]);
       setLogs([]);
-      setActiveNode(null);
       setCurrentThreadId(overrideThreadId);
       setCurrentPlan([]);
       setCompletedTasks([]);
@@ -512,6 +446,8 @@ const App: React.FC = () => {
 
       const decoder = new TextDecoder('utf-8');
       let buffer = "";
+      // Whether the run stopped to wait for the user instead of running to its end.
+      let paused = false;
 
       while (true) {
         const { done, value } = await reader.read();
@@ -524,10 +460,16 @@ const App: React.FC = () => {
         for (let ev of events) {
           if (ev.startsWith("data: ")) {
             const dataStr = ev.substring(6).trim();
-            if (dataStr === "[DONE]") break;
+            if (dataStr === "[DONE]") {
+              // The stream ends the same way after a run that was paused.
+              if (!paused) dispatchRun({ type: 'finish' });
+              break;
+            }
 
             try {
               const parsed = JSON.parse(dataStr);
+              // Node events and log events both report where the workflow is.
+              if (parsed.node) dispatchRun({ type: 'event', event: parsed, topology });
               if (parsed.type === 'system' && parsed.thread_id) {
                 setCurrentThreadId(parsed.thread_id);
                 if (overrideThreadId) {
@@ -557,6 +499,7 @@ const App: React.FC = () => {
                 if (parsed.past_steps) setCompletedTasks(parsed.past_steps);
               } else if (parsed.type === 'session_status') {
                 // Backend notifies session is paused/pending-continue
+                paused = !!parsed.is_paused;
                 setIsPaused(!!parsed.is_paused);
                 if (parsed.is_paused) {
                   // Mark all still-running chunks as completed, stop spinner animations
@@ -594,31 +537,6 @@ const App: React.FC = () => {
                     });
                   }, 80);
                 }
-                if (parsed.node) {
-                  let mappedNode = parsed.node;
-                  // If it's a sub-node (silent or not), try to prefix it with the last known outer node
-                  // Note: Backend now sends the full hierarchical path for most cases, but we keep this as a fallback.
-                  if (['planner', 'executor', 'reviewer', 'agent', 'tools'].includes(mappedNode)) {
-                    if (lastOuterNodeRef.current && !mappedNode.includes(':')) {
-                      // DataAnalyst's agent/tools live under executor subgraph
-                      if (lastOuterNodeRef.current === 'DataAnalyst' && ['agent', 'tools'].includes(mappedNode)) {
-                        mappedNode = `DataAnalyst:executor:${mappedNode}`;
-                      } else {
-                        mappedNode = `${lastOuterNodeRef.current}:${mappedNode}`;
-                      }
-                    }
-                  }
-
-                  // Also update lastOuterNodeRef for non-silent outer nodes
-                  const isOuterNode = ['Supervisor', 'RequirementsAnalyst', 'DataAnalyst', 'ReportGenerator', 'QAAgent', 'SkillExecutor'].some(n =>
-                    mappedNode === n || mappedNode.endsWith(':' + n)
-                  );
-                  if (!parsed.silent && isOuterNode) {
-                    lastOuterNodeRef.current = mappedNode;
-                  }
-
-                  setActiveNode(mappedNode);
-                }
               } else if (parsed.type === 'node' || parsed.node) {
                 if (parsed.plan) setCurrentPlan(parsed.plan);
                 if (parsed.past_steps) setCompletedTasks(parsed.past_steps);
@@ -633,6 +551,7 @@ const App: React.FC = () => {
 
                 // Detect pause/interrupt signal (only valid outside history load/replay; history load defers to final session_status to prevent button flickering from old fragments)
                 if (!overrideThreadId && parsed.action_executed && Array.isArray(parsed.action_executed) && parsed.action_executed.some((a: string) => a && a.includes('WAITING'))) {
+                  paused = true;
                   setIsPaused(true);
                 }
 
@@ -682,31 +601,6 @@ const App: React.FC = () => {
 
                   return [...withCompleted, parsed as AgentChunk];
                 });
-                if (parsed.node && parsed.node !== '__error__') {
-                  let nodeName = parsed.node;
-                  // If it's a sub-node (silent or not), try to prefix it with the last known outer node
-                  // Note: Backend now sends the full hierarchical path for most cases, but we keep this as a fallback.
-                  if (['planner', 'executor', 'reviewer', 'agent', 'tools'].includes(nodeName)) {
-                    if (lastOuterNodeRef.current && !nodeName.includes(':')) {
-                      // DataAnalyst's agent/tools live under executor subgraph
-                      if (lastOuterNodeRef.current === 'DataAnalyst' && ['agent', 'tools'].includes(nodeName)) {
-                        nodeName = `DataAnalyst:executor:${nodeName}`;
-                      } else {
-                        nodeName = `${lastOuterNodeRef.current}:${nodeName}`;
-                      }
-                    }
-                  }
-                  // Also update lastOuterNodeRef for non-silent outer nodes
-                  const isOuterNodeAgain = ['Supervisor', 'RequirementsAnalyst', 'DataAnalyst', 'ReportGenerator', 'QAAgent', 'SkillExecutor'].some(n =>
-                    nodeName === n || nodeName.endsWith(':' + n)
-                  );
-                  if (!parsed.silent && isOuterNodeAgain) {
-                    lastOuterNodeRef.current = nodeName;
-                  }
-
-                  setActiveNode(nodeName);
-                }
-
               }
             } catch (e) {
               console.error("Parse Error for chunk: ", dataStr);
@@ -719,8 +613,11 @@ const App: React.FC = () => {
         // User manually stopped, don't show error
       } else {
         setErrorDesc(e.message || "Unknown communication error");
+        dispatchRun({ type: 'fail' });
       }
     } finally {
+      // Whatever ended the stream, nothing is running any more.
+      dispatchRun({ type: 'settle' });
       abortControllerRef.current = null;
       // Flush any log entries that are still waiting in the throttle buffer
       if (flushLogsTimerRef.current) {
@@ -810,13 +707,13 @@ const App: React.FC = () => {
               </button>
 
               <button
-                onClick={toggleGraph}
+                onClick={() => setActiveTab('workflow')}
                 className={`px-4 py-3 flex items-center gap-2 font-medium text-sm border-b-2 transition-colors ${activeTab === 'workflow'
                   ? 'border-blue-500 text-blue-700 bg-blue-50/30'
                   : 'border-transparent text-slate-500 hover:text-slate-700 hover:bg-slate-50'
                   }`}
               >
-                {graphLoading ? <Loader2 className={`w-4 h-4 animate-spin ${activeTab === 'workflow' ? 'text-indigo-500' : 'text-slate-400'}`} /> : <GitBranch className={`w-4 h-4 ${activeTab === 'workflow' ? 'text-indigo-500' : 'text-slate-400'}`} />}
+                <GitBranch className={`w-4 h-4 ${activeTab === 'workflow' ? 'text-indigo-500' : 'text-slate-400'}`} />
                 {t('tabs.workflow')}
               </button>
 
@@ -910,11 +807,11 @@ const App: React.FC = () => {
                   {/* Workflow Tab */}
                   <div className={activeTab === 'workflow' ? 'h-full' : 'hidden'}>
                     <WorkflowTab
-                      graphSvg={graphSvg}
-                      graphLoading={graphLoading}
-                      loadGraph={loadGraph}
-                      activeNode={activeNode}
-                      setActiveNode={setActiveNode}
+                      topology={topology}
+                      loading={topologyLoading}
+                      error={topologyError}
+                      reload={reloadTopology}
+                      execution={run.execution}
                       isActive={activeTab === 'workflow'}
                     />
                   </div>

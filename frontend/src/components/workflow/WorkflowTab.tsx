@@ -1,485 +1,375 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Loader2, GitBranch, Maximize2, Minimize2, X, ZoomIn, ZoomOut, RotateCcw } from 'lucide-react';
+import {
+    Background,
+    BackgroundVariant,
+    Panel,
+    ReactFlow,
+    ReactFlowProvider,
+    useReactFlow,
+    type EdgeTypes,
+    type FitViewOptions,
+    type Node,
+} from '@xyflow/react';
+import '@xyflow/react/dist/style.css';
+import { AlertCircle, GitBranch, Loader2, Maximize2, Minimize2, RotateCcw, ZoomIn, ZoomOut } from 'lucide-react';
 import { useTranslation } from '../../i18n/useTranslation';
+import { isTravelling, nodeState, type ExecutionState } from './execution';
+import type { BoxView } from './GroupBox';
+import { layoutScene, type SceneLayout } from './layout';
+import { NODE_TYPES, type WorkflowNodeData } from './nodeTypes';
+import { accentOf, describePath, nodeLabel } from './presentation';
+import { buildScene, edgeTaken, hopStart, walkedEdges, type Scene } from './scene';
+import type { Topology } from './topology';
+import { useFitOnResize } from './useFitOnResize';
+import { WorkflowLine, type WorkflowEdge } from './WorkflowEdge';
 
 interface WorkflowTabProps {
-    graphSvg: string;
-    graphLoading: boolean;
-    loadGraph: (forceReload?: boolean) => void;
-    activeNode?: string | null;
-    setActiveNode?: (node: string | null) => void;
-    isActive?: boolean;
+    /** Nodes and edges of the compiled workflow; null until it is loaded. */
+    topology: Topology | null;
+    loading: boolean;
+    error: string | null;
+    reload: () => void;
+    /** Where the current run is. */
+    execution: ExecutionState;
+    /**
+     * Whether the tab is on screen. The app keeps it mounted but hidden while
+     * another tab is shown, and a hidden canvas has no size to fit the graph
+     * into, so the canvas is only built while the tab is on screen.
+     */
+    isActive: boolean;
 }
 
-export const WorkflowTab: React.FC<WorkflowTabProps> = ({
-    graphSvg,
-    graphLoading,
-    loadGraph,
-    activeNode,
-    setActiveNode,
-    isActive,
-}) => {
+/** Room left around the picture when it is fitted to the canvas: 5% of the canvas on each side. */
+const FIT_VIEW: FitViewOptions = { padding: '5%', maxZoom: 1.3 };
+
+const EDGE_TYPES: EdgeTypes = { workflow: WorkflowLine };
+
+/** A line nobody has gone along yet. */
+const IDLE_LINE = '#cbd5e1';
+/** A line the run went along: the trail it left. */
+const WALKED_LINE = '#64748b';
+/** The line the run was on when it failed. */
+const ERROR_COLOR = '#ef4444';
+
+const ownName = (id: string): string => id.slice(id.lastIndexOf(':') + 1);
+
+/**
+ * Everything on the canvas, boxes and cards alike.
+ *
+ * A box is the parent of the steps inside it on the canvas, as it is in the
+ * graph. React Flow then keeps the steps above their box, and the lines that
+ * lead to a step above it too, and lines may end at a box itself.
+ */
+const buildNodes = (layout: SceneLayout, execution: ExecutionState): Node[] => {
+    // No event announces the start of the workflow. It counts as passed once the run began.
+    const began = Object.keys(execution.visits).length > 0;
+    const placed = new Map(layout.nodes.map(node => [node.id, node]));
+    return layout.nodes.map((node): Node => {
+        const parent = node.parentId === null ? undefined : placed.get(node.parentId);
+        const visits = execution.visits[node.id] ?? 0;
+        const state = node.id === '__start__' && began ? 'done' : nodeState(execution, node.id);
+        return {
+            id: node.id,
+            type: node.kind === 'group' ? 'box' : node.kind === 'step' ? 'step' : node.kind === 'agent' ? 'agent' : 'terminal',
+            ...(parent ? { parentId: parent.id } : {}),
+            // A step's place is told in relation to its box, and the box's in relation to the canvas.
+            position: { x: node.x - (parent?.x ?? 0), y: node.y - (parent?.y ?? 0) },
+            // Stated up front, so the picture can be fitted before anything is measured.
+            width: node.width,
+            height: node.height,
+            data:
+                node.kind === 'group'
+                    ? ({
+                          id: node.id,
+                          name: nodeLabel(ownName(node.id)),
+                          detail: node.id,
+                          state,
+                          visits,
+                          accent: accentOf(node.id),
+                          nested: node.parentId !== null,
+                      } satisfies BoxView)
+                    : ({
+                          label: nodeLabel(ownName(node.id)),
+                          detail: node.id,
+                          state,
+                          visits,
+                          accent: accentOf(node.id),
+                      } satisfies WorkflowNodeData),
+        };
+    });
+};
+
+/** What is going on at the moment, as far as the lines are concerned. */
+type Phase =
+    /** A node runs right now: the line that led to it is the one in use. */
+    | 'moving'
+    /** The run failed on a node: the line that led to it stays red. */
+    | 'failed'
+    /** Nothing runs: between two nodes, before the run, or after it. */
+    | null;
+
+const buildLines = (scene: Scene, layout: SceneLayout, execution: ExecutionState, phase: Phase): WorkflowEdge[] => {
+    const wayIn = scene.edges.find(edge => edge.source === '__start__') ?? null;
+    const walked = walkedEdges(scene, execution.hops);
+    // The way in from the start is walked as soon as the run began: no event says so.
+    if (Object.keys(execution.visits).length > 0 && wayIn) walked.add(wayIn.id);
+    // While nothing runs, no line is in use. Otherwise it is the one the run took last — or, on
+    // the first node the run comes to, the way in, as no connection leads there.
+    const last = phase === null ? null : (edgeTaken(scene, execution.lastHop) ?? (execution.lastHop === null ? wayIn : null));
+    const ink = accentOf(execution.cursor ?? execution.failedAt ?? '');
+    // Light runs on the line in use only while the run has just come along it, not once it is at work inside the node.
+    const travelling = isTravelling(execution);
+
+    return layout.edges.map((line): WorkflowEdge => {
+        const onIt = last !== null && last.id === line.id;
+        const moving = onIt && phase === 'moving' && travelling;
+        // A line travelled both ways is one line. While the run is on it, light runs the way the run went.
+        const backward = moving && line.backLane !== null && execution.lastHop !== null && hopStart(execution.lastHop) === line.to;
+        const went = walked.has(line.id);
+        const color = onIt ? (phase === 'failed' ? ERROR_COLOR : ink) : went ? WALKED_LINE : IDLE_LINE;
+        const size = onIt ? 2.5 : went ? 2 : 1.5;
+        return {
+            id: line.id,
+            source: line.from,
+            target: line.to,
+            type: 'workflow',
+            // The line the run is on lies over the others where they share a stretch.
+            zIndex: onIt ? 2 : went ? 1 : 0,
+            style: { stroke: color, strokeWidth: size },
+            data: {
+                path: line.path,
+                heads: line.heads,
+                lane: moving ? (backward ? line.backLane : line.lane) : null,
+                label: line.label,
+                labelAt: line.labelAt,
+                moving,
+            },
+        };
+    });
+};
+
+/** How the run as a whole is doing, which decides what the status line says. */
+type Tone = 'idle' | 'running' | 'error' | 'done';
+
+/** Text key of the status line for each tone. */
+const STATUS_KEY: Record<Tone, string> = { idle: 'idle', running: 'running', error: 'failed', done: 'finished' };
+
+const statusOf = (execution: ExecutionState): { tone: Tone; path: string | null; color: string } => {
+    const current = execution.failedAt ?? execution.cursor;
+    if (current) {
+        const failed = execution.failedAt !== null;
+        return {
+            tone: failed ? 'error' : 'running',
+            path: describePath(current.split(':')),
+            color: failed ? ERROR_COLOR : accentOf(current),
+        };
+    }
+    // Between two nodes the cursor is back at the root while the run goes on.
+    // The run stays with the node that just finished until the next one starts.
+    if (execution.previous) {
+        return { tone: 'running', path: describePath(execution.previous.split(':')), color: accentOf(execution.previous) };
+    }
+    return { tone: Object.keys(execution.visits).length > 0 ? 'done' : 'idle', path: null, color: '' };
+};
+
+const DOT: Record<Tone, string> = {
+    idle: 'bg-slate-300',
+    running: 'bg-slate-400',
+    error: 'bg-red-500',
+    done: 'bg-emerald-500',
+};
+
+const StatusDot: React.FC<{ tone: Tone; color: string }> = ({ tone, color }) => (
+    <span
+        className={`h-2 w-2 shrink-0 rounded-full ${DOT[tone]}`}
+        style={tone === 'running' ? { background: color } : undefined}
+    />
+);
+
+const TOOL_BUTTON = 'rounded-md p-1.5 text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-800';
+
+/** The canvas. Its own component because the toolbar reads the flow instance. */
+const FlowCanvas: React.FC<{ nodes: Node[]; lines: WorkflowEdge[] }> = ({ nodes, lines }) => {
+    const { t } = useTranslation();
+    const { zoomIn, zoomOut, fitView } = useReactFlow();
+    const canvas = useRef<HTMLDivElement>(null);
+    const fit = useCallback(() => fitView(FIT_VIEW), [fitView]);
+    // The picture is fitted again whenever the canvas changes size, such as when
+    // the window is resized or the view goes full screen.
+    useFitOnResize(canvas, fit);
+    return (
+        <div ref={canvas} className="workflow-canvas h-full w-full">
+            <ReactFlow
+                nodes={nodes}
+                edges={lines}
+                nodeTypes={NODE_TYPES}
+                edgeTypes={EDGE_TYPES}
+                fitView
+                fitViewOptions={FIT_VIEW}
+                minZoom={0.15}
+                maxZoom={2.5}
+                nodesDraggable={false}
+                nodesConnectable={false}
+                // Nothing on this canvas is picked or dragged: it is looked at.
+                elementsSelectable={false}
+                nodesFocusable={false}
+                edgesFocusable={false}
+                edgesReconnectable={false}
+                selectNodesOnDrag={false}
+                zoomOnDoubleClick={false}
+            >
+                <Background variant={BackgroundVariant.Dots} gap={24} size={1.4} color="#d5dde7" />
+                {/* Above the corner React Flow keeps for its attribution. */}
+                <Panel
+                    position="bottom-right"
+                    style={{ marginBottom: 30 }}
+                    className="flex items-center gap-0.5 rounded-lg border border-slate-200 bg-white p-1 shadow-sm"
+                >
+                    <button type="button" onClick={() => zoomOut()} title={t('workflow.zoomOut')} aria-label={t('workflow.zoomOut')} className={TOOL_BUTTON}>
+                        <ZoomOut className="h-4 w-4" />
+                    </button>
+                    <button type="button" onClick={() => zoomIn()} title={t('workflow.zoomIn')} aria-label={t('workflow.zoomIn')} className={TOOL_BUTTON}>
+                        <ZoomIn className="h-4 w-4" />
+                    </button>
+                    <button type="button" onClick={fit} title={t('workflow.resetView')} aria-label={t('workflow.resetView')} className={TOOL_BUTTON}>
+                        <RotateCcw className="h-4 w-4" />
+                    </button>
+                </Panel>
+            </ReactFlow>
+        </div>
+    );
+};
+
+export const WorkflowTab: React.FC<WorkflowTabProps> = ({ topology, loading, error, reload, execution, isActive }) => {
     const { t } = useTranslation();
     const [isFullScreen, setIsFullScreen] = useState(false);
 
-    // Zoom & Pan state
-    const [scale, setScale] = useState(1);
-    const [position, setPosition] = useState({ x: 0, y: 0 });
-    const [isDragging, setIsDragging] = useState(false);
-
-    const containerRef = useRef<HTMLDivElement>(null);
-    const lastMousePos = useRef({ x: 0, y: 0 });
-    const graphSvgRef = useRef<string>(graphSvg);
-
-    const toggleFullScreen = () => {
-        const nextFs = !isFullScreen;
-        setIsFullScreen(nextFs);
-        if (nextFs) {
-            // Default to 200% zoom when entering fullscreen
-            setScale(1.0);
-            setPosition({ x: 0, y: 0 });
-            // Mark as fitted so auto-fit doesn't fight our manual 200%
-            hasBeenFitted.current = true;
-        }
-    };
-
-    const fitView = useCallback((force?: boolean) => {
-        if (!containerRef.current || !graphSvg) return;
-
-        // If already have a non-default scale and not forcing, don't reset
-        if (!force && scale !== 1) return;
-
-        // Use a slight timeout to ensure SVG is rendered in DOM
-        setTimeout(() => {
-            const svg = containerRef.current?.querySelector('svg');
-            if (!svg) return;
-
-            const containerWidth = containerRef.current?.clientWidth || 800;
-            const containerHeight = containerRef.current?.clientHeight || 600;
-
-            // Get the actual SVG content dimensions
-            const viewBox = svg.viewBox.baseVal;
-            const svgWidth = viewBox.width || svg.clientWidth || 800;
-            const svgHeight = viewBox.height || svg.clientHeight || 600;
-
-            const padding = 40;
-            const scaleX = (containerWidth - padding) / svgWidth;
-            const scaleY = (containerHeight - padding) / svgHeight;
-
-            // We want to fit within the screen, so take the minimum scale
-            const newScale = Math.min(scaleX, scaleY);
-
-            // Limit scale: 
-            // In fullscreen, allow a bit more zoom (min 0.2, max 3.0)
-            const finalScale = isFullScreen
-                ? Math.max(0.4, Math.min(newScale, 3.0))
-                : Math.max(0.2, Math.min(newScale, 1.5));
-
-            setScale(finalScale);
-            setPosition({ x: 0, y: 0 });
-        }, 50);
-    }, [graphSvg, isFullScreen, scale]);
-
-    // Initial load fit
-    const hasBeenFitted = useRef(false);
     useEffect(() => {
-        if (graphSvg && !hasBeenFitted.current && !isFullScreen) {
-            fitView(true);
-            hasBeenFitted.current = true;
-        }
-    }, [graphSvg, isFullScreen]); // eslint-disable-line react-hooks/exhaustive-deps
-
-    const getNodeNameFromId = (id: string): string => {
-        if (!id) return '';
-        let name = id;
-        if (name.startsWith('cluster_')) {
-            name = name.replace('cluster_', '');
-        }
-        // Strip common prefixes
-        name = name.replace(/^(graph-diagram-flowchart-|graph-diagram-|flowchart-)/, '');
-        // Strip trailing number IDs
-        name = name.replace(/-\d+$/, '');
-        // Replace colon escaping variants
-        return name.replace(/_3a_/gi, ':')
-            .replace(/\\3a/gi, ':')
-            .replace(/%3a/gi, ':');
-    };
-
-    const findBoundaryShapes = (group: Element, isCluster: boolean): Element[] => {
-        const shapes: Element[] = [];
-        if (isCluster) {
-            // Direct child shapes for cluster outline
-            const direct = group.querySelectorAll(':scope > rect, :scope > path, :scope > polygon');
-            if (direct.length > 0) {
-                direct.forEach(el => shapes.push(el));
-            } else {
-                const allRectsPath = group.querySelectorAll('rect, path');
-                if (allRectsPath.length > 0) {
-                    shapes.push(allRectsPath[0]);
-                }
-            }
-        } else {
-            // Custom Mermaid shapes by class first
-            const basic = group.querySelectorAll('.basic, .label-container');
-            if (basic.length > 0) {
-                basic.forEach(el => shapes.push(el));
-            }
-            // Direct child shapes
-            const direct = group.querySelectorAll(':scope > rect, :scope > circle, :scope > polygon, :scope > ellipse');
-            if (direct.length > 0) {
-                direct.forEach(el => shapes.push(el));
-            }
-            // Direct first path
-            if (shapes.length === 0) {
-                const firstPath = group.querySelector(':scope > path');
-                if (firstPath) {
-                    shapes.push(firstPath);
-                }
-            }
-            // Deep nested shapes fallback
-            if (shapes.length === 0) {
-                const anyShape = group.querySelector('rect, circle, polygon, ellipse');
-                if (anyShape) {
-                    shapes.push(anyShape);
-                }
-            }
-        }
-        return shapes;
-    };
-
-    useEffect(() => {
-        const container = containerRef.current;
-        if (!container || !graphSvg) return;
-
-        // 1. Clear any existing active classes/attributes
-        const existingActiveShapes = container.querySelectorAll('.node-active-highlight');
-        existingActiveShapes.forEach(el => {
-            el.classList.remove('node-active-highlight');
-            (el as HTMLElement | SVGElement).style.removeProperty('stroke');
-            (el as HTMLElement | SVGElement).style.removeProperty('stroke-width');
-            (el as HTMLElement | SVGElement).style.removeProperty('filter');
-        });
-
-        const existingActiveGroups = container.querySelectorAll('[data-active="true"]');
-        existingActiveGroups.forEach(el => el.removeAttribute('data-active'));
-
-        if (!activeNode) return;
-
-        // 2. Filter out garbage activeNode values
-        if (/^\d+:/.test(activeNode) || activeNode === 'False' || activeNode === 'True') return;
-
-        const activeClean = activeNode.trim().toLowerCase();
-        const activeParts = activeClean.split(':').filter(Boolean);
-        const genericLeaves = ['agent', 'tools', '__start__', '__end__'];
-
-        // 3. Find all groups first to resolve path mismatches
-        const allGroups = container.querySelectorAll('g[id]');
-        
-        // 🚀 Self-healing path resolution:
-        // If activeNode is a simple leaf name (e.g. "generate_chapter"), check if there's a fully qualified node in the SVG (e.g. "ReportGenerator:generate_chapter")
-        // and resolve activeNode to it. This automatically bridges flat backend events to nested Mermaid subgraphs!
-        let resolvedActiveNode = activeNode;
-        if (activeParts.length === 1 && !genericLeaves.includes(activeClean)) {
-            for (const group of allGroups) {
-                const id = group.getAttribute('id') || '';
-                const groupName = getNodeNameFromId(id);
-                const groupClean = groupName.trim().toLowerCase();
-                if (groupClean.endsWith(':' + activeClean)) {
-                    resolvedActiveNode = groupName;
-                    break;
-                }
-            }
-        }
-
-        const resolvedClean = resolvedActiveNode.trim().toLowerCase();
-        const resolvedParts = resolvedClean.split(':').filter(Boolean);
-        const resolvedLeaf = resolvedParts[resolvedParts.length - 1];
-        let matchCount = 0;
-
-        allGroups.forEach((group) => {
-            const id = group.getAttribute('id') || '';
-            const groupName = getNodeNameFromId(id).trim().toLowerCase();
-            if (!groupName) return;
-
-            const groupParts = groupName.split(':').filter(Boolean);
-            const isCluster = id.startsWith('cluster_') || group.classList.contains('cluster');
-
-            let isMatch = false;
-            if (groupName === resolvedClean) {
-                isMatch = true;
-            } else if (isCluster) {
-                if (groupParts.length <= resolvedParts.length) {
-                    isMatch = groupParts.every((part, idx) => part === resolvedParts[idx]);
-                }
-            } else if (resolvedParts.length > 1 && !genericLeaves.includes(resolvedLeaf)) {
-                isMatch = groupName === resolvedLeaf;
-            } else if (resolvedParts.length > 1 && genericLeaves.includes(resolvedLeaf)) {
-                // Parent path fallback for nested nodes that don't have explicit agent/tools SVG sub-nodes
-                const parentPath = resolvedParts.slice(0, -1).join(':');
-                isMatch = groupName === parentPath;
-            }
-
-            if (isMatch) {
-                matchCount++;
-                group.setAttribute('data-active', 'true');
-
-                // Find shape elements to apply style class to
-                const shapes = findBoundaryShapes(group, isCluster);
-                shapes.forEach(shape => {
-                    shape.classList.add('node-active-highlight');
-                    // Direct inline style overwrite to completely beat Mermaid inline stroke-width overrides (specificity 1000)
-                    (shape as HTMLElement | SVGElement).style.setProperty('stroke', '#00ffff', 'important');
-                    (shape as HTMLElement | SVGElement).style.setProperty('stroke-width', '4px', 'important');
-                    (shape as HTMLElement | SVGElement).style.setProperty('filter', 'drop-shadow(0 0 6px rgba(0, 255, 255, 0.9)) drop-shadow(0 0 12px rgba(0, 255, 255, 0.4))', 'important');
-                });
-            }
-        });
-
-        console.log(`[HighlightDOM] activeNode="${activeNode}" matched ${matchCount} groups`);
-    }, [graphSvg, activeNode, isFullScreen, isActive]);
-
-    // Zoom handlers
-    const handleZoomIn = () => setScale(prev => Math.min(prev + 0.2, 5));
-    const handleZoomOut = () => setScale(prev => Math.max(prev - 0.2, 0.2));
-    const handleReset = () => {
-        setScale(1);
-        setPosition({ x: 0, y: 0 });
-    };
-
-    const handleWheel = (e: React.WheelEvent) => {
         if (!isFullScreen) return;
-        if (e.ctrlKey || e.metaKey) {
-            e.preventDefault();
-            const delta = e.deltaY > 0 ? -0.1 : 0.1;
-            setScale(prev => Math.min(Math.max(prev + delta, 0.2), 5));
-        }
-    };
-
-    // Panning handlers
-    const handleMouseDown = (e: React.MouseEvent) => {
-        if (!isFullScreen) return;
-        if (e.button !== 0) return; // Only left click
-        setIsDragging(true);
-        lastMousePos.current = { x: e.clientX, y: e.clientY };
-    };
-
-    const handleMouseMove = useCallback((e: MouseEvent) => {
-        if (!isDragging || !isFullScreen) return;
-
-        const dx = e.clientX - lastMousePos.current.x;
-        const dy = e.clientY - lastMousePos.current.y;
-
-        setPosition(prev => ({
-            x: prev.x + dx,
-            y: prev.y + dy
-        }));
-
-        lastMousePos.current = { x: e.clientX, y: e.clientY };
-    }, [isDragging, isFullScreen]);
-
-    const handleMouseUp = useCallback(() => {
-        setIsDragging(false);
-    }, []);
-
-    useEffect(() => {
-        if (isDragging) {
-            window.addEventListener('mousemove', handleMouseMove);
-            window.addEventListener('mouseup', handleMouseUp);
-        } else {
-            window.removeEventListener('mousemove', handleMouseMove);
-            window.removeEventListener('mouseup', handleMouseUp);
-        }
-        return () => {
-            window.removeEventListener('mousemove', handleMouseMove);
-            window.removeEventListener('mouseup', handleMouseUp);
+        const onKeyDown = (event: KeyboardEvent) => {
+            if (event.key === 'Escape') setIsFullScreen(false);
         };
-    }, [isDragging, handleMouseMove, handleMouseUp]);
+        window.addEventListener('keydown', onKeyDown);
+        return () => window.removeEventListener('keydown', onKeyDown);
+    }, [isFullScreen]);
 
-    // Register click handlers only when graphSvg changes (SVG DOM is remounted)
-    useEffect(() => {
-        if (!graphSvg) return;
-        const container = document.getElementById('mermaid-container') || document.getElementById('mermaid-container-fullscreen');
-        if (!container) return;
+    const scene = useMemo(() => (topology ? buildScene(topology) : null), [topology]);
+    const layout = useMemo(() => (scene ? layoutScene(scene) : null), [scene]);
 
-        const allGroups = container.querySelectorAll('g.node, g.cluster');
-        allGroups.forEach((group) => {
-            // @ts-ignore
-            group.style.cursor = 'pointer';
-            (group as SVGElement | HTMLElement).onclick = (e: MouseEvent) => {
-                e.stopPropagation();
-                const id = group.getAttribute('id') || '';
-                const nodeName = getNodeNameFromId(id);
-                if (nodeName && setActiveNode) {
-                    setActiveNode(activeNode === nodeName ? null : nodeName);
-                }
-            };
-        });
-    }, [graphSvg, isFullScreen]); // eslint-disable-line react-hooks/exhaustive-deps
-
-    // Keep graphSvgRef in sync so the highlight effect always sees latest SVG
-    useEffect(() => {
-        graphSvgRef.current = graphSvg;
-    }, [graphSvg]);
-
-    const renderGraph = (isFs: boolean) => (
-        <div
-            id={isFs ? "mermaid-container-fullscreen" : "mermaid-container"}
-            dangerouslySetInnerHTML={{ __html: graphSvg }}
-            style={{
-                transform: isFs ? `translate(${position.x}px, ${position.y}px) scale(${scale})` : 'none',
-                transformOrigin: 'center',
-                transition: isDragging ? 'none' : 'transform 0.1s ease-out',
-                cursor: isFs ? (isDragging ? 'grabbing' : 'grab') : 'default'
-            }}
-            className={`w-full h-full [&_svg]:w-full [&_svg]:h-full [&_svg]:max-w-none flex items-center justify-center`}
-        />
+    const status = statusOf(execution);
+    // After a failure the cursor may be gone, but the line that led there is still the one to show.
+    const phase: Phase =
+        execution.failedAt !== null
+            ? 'failed'
+            : status.tone === 'running' && execution.cursor !== null
+              ? 'moving'
+              : null;
+    const nodes = useMemo(() => (layout ? buildNodes(layout, execution) : []), [layout, execution]);
+    const lines = useMemo(
+        () => (scene && layout ? buildLines(scene, layout, execution, phase) : []),
+        [scene, layout, execution, phase],
     );
 
-    const highlightStyles = `
-        @keyframes nodeActivePulse {
-            0%, 100% {
-                stroke: #00ffff !important;
-                stroke-width: 4px !important;
-                filter: drop-shadow(0 0 6px rgba(0, 255, 255, 0.9)) drop-shadow(0 0 12px rgba(0, 255, 255, 0.4)) !important;
-            }
-            50% {
-                stroke: #ffffff !important;
-                stroke-width: 4px !important;
-                filter: drop-shadow(0 0 10px rgba(0, 255, 255, 1.0)) drop-shadow(0 0 20px rgba(0, 255, 255, 0.6)) !important;
-            }
-        }
-        
-        /* High specificity selectors to guarantee animation overrides SVG/Mermaid stylesheets */
-        svg#graph-diagram .node-active-highlight,
-        svg#graph-diagram * .node-active-highlight,
-        .node-active-highlight {
-            animation: nodeActivePulse 1.5s ease-in-out infinite !important;
-        }
-
-        /* 🚀 High-Contrast Premium Edge Styles (Crisp 1px White Border Halo) */
-        svg#graph-diagram .edgePath .path,
-        svg#graph-diagram .edgePath path,
-        svg#graph-diagram .edge-path,
-        .edgePath .path {
-            stroke: #1e1b4b !important; /* Premium ultra-dark indigo */
-            stroke-width: 2px !important;
-            filter: drop-shadow(1px 0px 0px #ffffff) 
-                    drop-shadow(-1px 0px 0px #ffffff) 
-                    drop-shadow(0px 1px 0px #ffffff) 
-                    drop-shadow(0px -1px 0px #ffffff) !important;
-        }
-
-        /* 🚀 High-Contrast Premium Arrowheads/Markers (Crisp 1px White Border Halo) */
-        svg#graph-diagram marker path,
-        svg#graph-diagram .marker,
-        svg#graph-diagram .arrowheadPath,
-        marker path {
-            fill: #1e1b4b !important;
-            stroke: #1e1b4b !important;
-            stroke-width: 1px !important;
-            filter: drop-shadow(1px 0px 0px #ffffff) 
-                    drop-shadow(-1px 0px 0px #ffffff) 
-                    drop-shadow(0px 1px 0px #ffffff) 
-                    drop-shadow(0px -1px 0px #ffffff) !important;
-        }
-    `;
-
-    const workflowContent = (
-        <div className={`bg-white flex flex-col ${isFullScreen ? 'fixed inset-0 z-[9999]' : 'h-full'}`}>
-            <style dangerouslySetInnerHTML={{ __html: highlightStyles }} />
-            {/* Header */}
-            <div className={`p-4 bg-slate-50 border-b flex items-center justify-between shrink-0`}>
-                <div className="flex flex-col">
-                    <h3 className="text-sm font-bold text-slate-800 flex items-center gap-2">
-                        <GitBranch className="w-4 h-4 text-indigo-500" />
+    const content = (
+        <div className={isFullScreen ? 'fixed inset-0 z-[9999] flex flex-col bg-white' : 'flex h-full min-h-[440px] flex-col bg-white'}>
+            {/* Header: what this is, and the actions */}
+            <div className="flex shrink-0 items-center justify-between gap-4 border-b border-slate-200 bg-slate-50 px-4 py-2.5">
+                <div className="flex min-w-0 flex-col">
+                    <h3 className="flex items-center gap-2 text-sm font-bold text-slate-800">
+                        <GitBranch className="h-4 w-4 text-indigo-500" />
                         {t('workflow.title')}
                     </h3>
-                    <span className="text-[10px] text-slate-500">
-                        {isFullScreen ? t('workflow.clickNode') : t('workflow.subtitle')}
-                    </span>
+                    <span className="text-[11px] text-slate-500">{t('workflow.subtitle')}</span>
                 </div>
 
-                <div className="flex items-center gap-2">
-                    {isFullScreen && (
-                        <div className="flex items-center gap-1 bg-white border border-slate-200 rounded-lg p-1 mr-2">
-                            <button onClick={handleZoomOut} className="p-1.5 hover:bg-slate-50 rounded text-slate-500" title={t('workflow.zoomOut')}><ZoomOut className="w-4 h-4" /></button>
-                            <span className="text-[10px] font-mono w-10 text-center text-slate-600">{Math.round(scale * 100)}%</span>
-                            <button onClick={handleZoomIn} className="p-1.5 hover:bg-slate-50 rounded text-slate-500" title={t('workflow.zoomIn')}><ZoomIn className="w-4 h-4" /></button>
-                            <div className="w-px h-4 bg-slate-100 mx-1" />
-                            <button onClick={handleReset} className="p-1.5 hover:bg-slate-50 rounded text-slate-500" title={t('workflow.resetView')}><RotateCcw className="w-4 h-4" /></button>
-                        </div>
-                    )}
-
+                <div className="flex shrink-0 items-center gap-2">
                     <button
-                        onClick={() => loadGraph(true)}
-                        className="text-xs px-3 py-1.5 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg shadow-sm text-slate-600 transition-colors flex items-center gap-1.5"
+                        type="button"
+                        onClick={() => reload()}
+                        className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-600 shadow-sm transition-colors hover:bg-slate-50"
                     >
-                        <Loader2 className={`w-3.5 h-3.5 ${graphLoading ? 'animate-spin text-indigo-500' : 'text-slate-400'}`} />
+                        <Loader2 className={`h-3.5 w-3.5 ${loading ? 'animate-spin text-indigo-500' : 'text-slate-400'}`} />
                         {t('workflow.refresh')}
                     </button>
-
                     <button
-                        onClick={toggleFullScreen}
-                        className="text-xs px-3 py-1.5 bg-indigo-50 border border-indigo-100 hover:bg-indigo-100 rounded-lg shadow-sm text-indigo-700 transition-colors flex items-center gap-1.5 font-medium"
+                        type="button"
+                        onClick={() => setIsFullScreen(current => !current)}
+                        className="flex items-center gap-1.5 rounded-lg border border-indigo-100 bg-indigo-50 px-3 py-1.5 text-xs font-medium text-indigo-700 shadow-sm transition-colors hover:bg-indigo-100"
                     >
-                        {isFullScreen ? (
-                            <><Minimize2 className="w-3.5 h-3.5" /> {t('workflow.title')}</>
-                        ) : (
-                            <><Maximize2 className="w-3.5 h-3.5" /> {t('workflow.fullscreen')}</>
-                        )}
+                        {isFullScreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+                        {isFullScreen ? t('workflow.closeFullscreen') : t('workflow.fullscreen')}
                     </button>
                 </div>
             </div>
 
-            {/* Canvas Area */}
-            <div
-                ref={containerRef}
-                onWheel={handleWheel}
-                onMouseDown={handleMouseDown}
-                className={`flex-1 overflow-hidden flex justify-center items-center bg-slate-50/50 relative ${isFullScreen ? 'cursor-grab' : 'p-4 overflow-auto min-h-[300px]'}`}
-            >
-                {graphSvg ? (
-                    <>
-                        {renderGraph(isFullScreen)}
-                        {graphLoading && (
-                            <div className="absolute top-4 right-4 bg-white/80 backdrop-blur-sm px-3 py-1.5 rounded-full border border-slate-200 shadow-sm flex items-center gap-2 z-20">
-                                <Loader2 className="w-3.5 h-3.5 text-indigo-500 animate-spin" />
-                                <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">{t('workflow.updating')}</span>
-                            </div>
-                        )}
-                    </>
-                ) : (
-                    <div className="m-auto text-center flex flex-col items-center text-slate-400 gap-3 py-20">
-                        {graphLoading ? (
+            {/* Status line: the one place that always answers "where is it?" */}
+            <div className="flex shrink-0 items-center justify-between gap-4 border-b border-slate-100 bg-white px-4 py-2">
+                <div className="flex min-w-0 items-baseline gap-2">
+                    <span className="relative top-0.5 shrink-0">
+                        <StatusDot tone={status.tone} color={status.color} />
+                    </span>
+                    <span className={`shrink-0 text-xs ${status.tone === 'idle' ? 'text-slate-500' : 'font-semibold text-slate-500'}`}>
+                        {t(`workflow.${STATUS_KEY[status.tone]}`)}
+                    </span>
+                    {status.path && (
+                        <span data-testid="workflow-position" className="truncate text-base font-bold text-slate-800">
+                            {status.path}
+                        </span>
+                    )}
+                </div>
+            </div>
+
+            {/* Canvas: the whole workflow as one picture */}
+            <div className="relative min-h-[240px] flex-1 bg-[#f8fafc]">
+                {!topology ? (
+                    <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 p-6 text-center">
+                        {error ? (
                             <>
-                                <Loader2 className="w-10 h-10 text-indigo-300 animate-spin" />
+                                <AlertCircle className="h-9 w-9 text-red-300" />
+                                <p className="max-w-md text-sm text-slate-600">
+                                    {t('workflow.loadFailed')}
+                                    {error}
+                                </p>
+                                <button
+                                    type="button"
+                                    onClick={() => reload()}
+                                    className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-sm transition-colors hover:bg-slate-50"
+                                >
+                                    {t('workflow.retry')}
+                                </button>
+                            </>
+                        ) : loading ? (
+                            <>
+                                <Loader2 className="h-10 w-10 animate-spin text-indigo-300" />
                                 <p className="text-sm text-slate-500">{t('workflow.loading')}</p>
                             </>
                         ) : (
                             <>
-                                <GitBranch className="w-10 h-10 text-slate-200" />
+                                <GitBranch className="h-10 w-10 text-slate-200" />
                                 <p className="text-sm text-slate-500">{t('workflow.waitGraph')}</p>
                             </>
                         )}
                     </div>
-                )}
-
-                {isFullScreen && (
-                    <div className="absolute bottom-6 right-6 flex flex-col gap-2">
-                        <button
-                            onClick={toggleFullScreen}
-                            className="p-3 bg-slate-900/80 backdrop-blur text-white rounded-full shadow-2xl hover:bg-slate-800 transition-all border border-white/10"
-                            title={t('workflow.closeFullscreen')}
-                        >
-                            <X className="w-6 h-6" />
-                        </button>
-                    </div>
+                ) : (
+                    <>
+                        {error && (
+                            <div className="absolute right-3 top-3 z-10 flex items-center gap-2 rounded-full border border-red-100 bg-white/95 px-3 py-1.5 text-[11px] text-red-600 shadow-sm">
+                                <AlertCircle className="h-3.5 w-3.5" />
+                                {t('workflow.loadFailed')}
+                                {error}
+                            </div>
+                        )}
+                        {isActive && (
+                            <ReactFlowProvider key={String(isFullScreen)}>
+                                <FlowCanvas nodes={nodes} lines={lines} />
+                            </ReactFlowProvider>
+                        )}
+                    </>
                 )}
             </div>
         </div>
     );
 
-    return isFullScreen ? createPortal(workflowContent, document.body) : workflowContent;
+    return isFullScreen ? createPortal(content, document.body) : content;
 };
-

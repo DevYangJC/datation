@@ -8,7 +8,7 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException, Body, Query
 from langgraph.graph import END
 
-from datation import mcp_schema
+from datation import graph_structure, mcp_schema
 import core.state as state
 from core.config import SKILLS_DIR, MCP_CONFIG
 
@@ -386,3 +386,10 @@ def get_graph_diagram():
         return {"error": "Graph not compiled yet."}
     mermaid_str = state.agent_app.get_graph(xray=True).draw_mermaid()
     return {"mermaid": mermaid_str}
+
+@router.get("/graph/structure")
+def get_graph_structure():
+    """Return the workflow topology (nodes and edges) as structured JSON."""
+    if not state.agent_app:
+        raise HTTPException(status_code=503, detail="系统正在启动或 LangGraph 状态图构建失败。")
+    return graph_structure.graph_to_structure(state.agent_app.get_graph(xray=True))
