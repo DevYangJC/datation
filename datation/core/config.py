@@ -123,7 +123,12 @@ def init_default_dirs():
                     "seed_demo_db": {
                         "command": "uvx",
                         "args": [
-                            "mcp-server-sqlite",
+                            # Pin the mcp SDK and pydantic: the latest uvx-resolved
+                            # versions drop the legacy low-level API used here
+                            # (Server.list_resources / pydantic eval_type_backport)
+                            "--with", "mcp==1.2.1",
+                            "--with", "pydantic==2.10.6",
+                            "mcp-server-sqlite@0.6.2",
                             "--db-path",
                             DEMO_DB_PATH,
                         ]
